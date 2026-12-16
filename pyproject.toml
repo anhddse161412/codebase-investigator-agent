@@ -1,0 +1,30 @@
+[project]
+name = "codebase-investigator-agent"
+version = "0.1.0"
+description = "A safety-constrained codebase investigation agent with tool calling, tracing, and evaluation."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.11",
+]
+
+[tool.uv]
+# The installable agent package is introduced in Phase 1.
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["sample_repo", "docs/planning"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
