@@ -1,8 +1,8 @@
 # Codebase Investigator Agent — Agent Instructions
 
-> Status: Phase 1 complete. The offline test suite, Ollama client, and Phase 1 live experiment
-> scripts exist. The agent loop, tools, safety sandbox, tracing, eval, and CLI/API are later phases;
-> commands marked "planned" are not runnable yet.
+> Status: Phase 2 complete. The offline test suite, Ollama client, sandboxed `read_file` tool,
+> bounded agent loop, and CLI exist. Search/pytest tools, tracing, eval, and optional API/CI are
+> later phases; commands marked "planned" are not runnable yet.
 
 ## Commands
 
@@ -12,18 +12,18 @@
 - Lint/format: `uv run ruff check .` and `uv run ruff format --check .`
 - Live stateless experiment (needs Ollama): `uv run python scripts/phase1_stateless.py`
 - Live native tool-call probe (needs Ollama, executes nothing): `uv run python scripts/phase1_tool_probe.py`
-- Dev run (planned, Phase 2+): `uv run python -m codebase_investigator "<question>"`
+- Dev run (needs Ollama): `uv run python -m codebase_investigator "<question>"` (optional `--max-steps N`, default 8)
 - Local model check: `ollama list` (baseline `qwen2.5:3b`; `OLLAMA_HOST` / `OLLAMA_MODEL` / `OLLAMA_TIMEOUT_SECONDS` configure it)
 
 ## Architecture & conventions
 
-- Layout: `src/codebase_investigator/` (installed package: `config.py`, `llm_client.py`; later loop, tools, safety, tracing, CLI/API), `scripts/` (live learning experiments, not runtime package), `sample_repo/` (buggy investigation target), `tests/` (offline project tests), `docs/bug_catalog.md` (ground truth), `docs/notes/` (local-only, gitignored learning notes). Planned: `eval/`.
+- Layout: `src/codebase_investigator/` (installed package: `config.py`, `llm_client.py`, `safety.py`, `tools.py`, `agent.py`, `__main__.py`; later search/pytest tools, tracing, eval, optional API), `scripts/` (live learning experiments, not runtime package), `sample_repo/` (buggy investigation target), `tests/` (offline project tests), `docs/bug_catalog.md` (ground truth), `docs/notes/` (local-only, gitignored learning notes). Planned: `eval/`.
 - `sample_repo/` is an intentionally buggy fixture: never fix its bugs, refactor it, or weaken its tests unless deliberately updating the fixture, `docs/bug_catalog.md`, and `tests/test_project_contract.py` together.
 - Ground truth (`docs/bug_catalog.md`, later `eval/cases.jsonl`) must stay outside `sample_repo/` and outside the product's tool root; never expose answers to the agent under test.
 - Root `tests/` must stay offline and green without Ollama: use the local stub HTTP server in `tests/test_llm_client.py` or a fake/scripted client. Only `scripts/phase1_*.py` and later live eval commands may contact Ollama.
 - `OllamaClient` talks to non-streaming `/api/chat` via stdlib `urllib`; config comes from env then optional `.env` (real env wins). Infrastructure failures must be wrapped as `LLMClientError`; never leak secrets, and truncate HTTP error bodies.
-- `tool_calls` parsed into `ToolCall` objects are untrusted proposals, not executed actions. Do not execute any tool call until the registry + path sandbox + safe `read_file` exist (Phase 2+).
-- All product tool calls will go through the registry and path sandbox; `sample_repo/` is the only allowed filesystem root. Tools stay read-only: no write/edit/delete tools, no arbitrary shell, no `eval`/`exec`.
+- `tool_calls` parsed into `ToolCall` objects are untrusted proposals, not executed actions. Only `ToolRegistry.execute` runs them, after schema/path-sandbox validation of registered read-only tools.
+- All product tool calls go through the registry and path sandbox; `sample_repo/` is the only allowed filesystem root. Tools stay read-only: no write/edit/delete tools, no arbitrary shell, no `eval`/`exec`. `read_file` rejects absolute paths and `..`, resolves symlinks/junctions before the root check, and truncates at 4000 characters.
 - Tool failures return structured data `{"ok": false, "error": ...}` to the LLM. Terminal statuses are exactly `done`, `step_limit`, `tool_error`, `api_error`; insufficient evidence is a valid flagged `done` result.
 - Trace each run as JSONL (step, tool, args, truncated result, tokens, timings, status, summary); `traces/` is runtime output and is not committed.
 - Eval protocol: freeze cases before experiments, change one variable at a time, keep model/temperature/seed fixed within a comparison, report all runs and real numbers only.
@@ -44,8 +44,8 @@
 - Before finishing: `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .`.
 - Root `tests/test_project_contract.py` must keep enforcing test isolation, ground-truth location, and the exact 9-test seeded failure set.
 - Client/experiment changes (Phase 1+): offline tests cover payload shape, token/time parsing, tool-call parsing, malformed responses, timeouts, env precedence, and history/no-history protocol. Re-run live Phase 1 scripts when Ollama is available and update measured tables honestly.
-- Tool/sandbox changes (from Phase 3): cover path traversal, symlink/junction escape, truncation, timeout, bad args, missing files; errors must stay `{"ok": false, ...}`.
-- Agent-loop changes: test with scripted LLM responses for step limit, repeated calls, retry classification, and invalid tool calls; no live model needed.
+- Tool/sandbox changes (Phase 2+): cover path traversal, symlink/junction escape, truncation, bad args, missing files (and timeout when `run_pytest` exists); errors must stay `{"ok": false, ...}`.
+- Agent-loop changes: test with scripted LLM responses for step limit, repeated calls, invalid tool calls, `api_error`, and `tool_error` (retry classification once retries exist); no live model needed.
 - Investigation/prompt/tool-description/eval changes: run offline tests, then live smoke/eval; update eval tables with measured results and report regressions honestly.
 - For changes outside deliberate fixture updates, `git diff -- sample_repo/` must be empty.
 
@@ -54,6 +54,7 @@
 - Windows/PowerShell host: validate paths after resolution (drive, symlink/junction escapes); never build shell strings for subprocesses.
 - Local Ollama only: no API key; cold starts/slow inference can hit timeouts. `qwen2.5:3b` emitted one valid native `read_file` tool call in the Phase 1 probe (n=1); reliability is not yet established.
 - Phase 1 real run (`qwen2.5:3b`, temp=0, seed=42, n=1): without history the probe did not know the access phrase; with history it did. Numbers live in local-only `docs/notes/phase-1.md`.
+- Phase 2 live smoke run (`qwen2.5:3b`, temp=0, seed=42, n=1): `--max-steps 6` on `orders/money.py` took 2 steps (`read_file`), 652 prompt tokens, 196 completion tokens, 16.1 s, and produced a correct explanation. Numbers live in local-only `docs/notes/phase-2.md`; n=1 is not reliability evidence.
 - Python 3.14 is current; if a dependency breaks, pin 3.12/3.13 via `uv`.
 - Package uses Hatchling with `src/` layout; root `pyproject.toml` excludes `sample_repo` from pytest and Ruff.
 - `docs/planning/` and `docs/notes/` are private local-only and gitignored; keep them out of commits and history.
