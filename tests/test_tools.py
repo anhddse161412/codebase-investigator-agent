@@ -108,6 +108,49 @@ def test_read_file_truncates_large_content_and_says_so(tmp_path: Path) -> None:
     assert json.loads(serialize_tool_result(result))["truncated"] is True
 
 
+def test_read_file_line_numbers_variant_keeps_limit_and_marks_lines(tmp_path: Path) -> None:
+    root, _ = make_repo(tmp_path)
+    registry = build_registry(root, read_file_line_numbers=True)
+
+    result = registry.execute("read_file", {"path": "orders/money.py"})
+
+    assert result["ok"] is True
+    assert result["line_numbers"] is True
+    assert result["truncated"] is False
+    assert result["content"] == ("   1: def money(value):\n   2:     return value.quantize(CENT)\n")
+    assert "line numbers" in registry.schemas()[0]["function"]["description"]
+
+    (root / "big.txt").write_text("a" * (MAX_READ_CHARS + 10), encoding="utf-8")
+    big = registry.execute("read_file", {"path": "big.txt"})
+    assert big["truncated"] is True
+    assert len(big["content"]) == MAX_READ_CHARS
+    assert big["content"].startswith("   1: aaa")
+
+
+def test_short_tool_description_style_only_changes_descriptions(tmp_path: Path) -> None:
+    root, _ = make_repo(tmp_path)
+    detailed = build_registry(root)
+    short = build_registry(root, tool_description_style="short")
+
+    detailed_schemas = detailed.schemas()
+    short_schemas = short.schemas()
+    assert [schema["function"]["name"] for schema in short_schemas] == [
+        "read_file",
+        "search_code",
+        "run_pytest",
+    ]
+    for detailed_schema, short_schema in zip(detailed_schemas, short_schemas, strict=True):
+        assert short_schema["function"]["description"] != detailed_schema["function"]["description"]
+        assert len(short_schema["function"]["description"]) < len(
+            detailed_schema["function"]["description"]
+        )
+        assert short_schema["function"]["parameters"] == detailed_schema["function"]["parameters"]
+    read_result = short.execute("read_file", {"path": "orders/money.py"})
+    assert read_result == detailed.execute("read_file", {"path": "orders/money.py"})
+    with pytest.raises(ValueError, match="tool_description_style"):
+        build_registry(root, tool_description_style="tiny")
+
+
 @pytest.mark.parametrize(
     "bad_path",
     [

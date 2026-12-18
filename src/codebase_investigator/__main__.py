@@ -7,6 +7,7 @@ from codebase_investigator.agent import DEFAULT_MAX_STEPS, AgentResult, run_agen
 from codebase_investigator.config import load_config
 from codebase_investigator.llm_client import LLMClientError, OllamaClient
 from codebase_investigator.tools import build_registry
+from codebase_investigator.tracing import build_trace_record, write_trace_line
 from codebase_investigator.workflow import (
     DEFAULT_FAILURE_QUESTION,
     MAX_FAILURE_LOG_CHARS,
@@ -113,8 +114,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=DEFAULT_MAX_STEPS,
         help=f"Maximum LLM steps before stopping (default: {DEFAULT_MAX_STEPS})",
     )
+    parser.add_argument(
+        "--trace-file",
+        default=None,
+        help="Optional JSONL file to append one trace record per run",
+    )
     args = parser.parse_args(argv)
 
+    failure_log: str | None = None
     try:
         client = OllamaClient(load_config())
         registry = build_registry(DEFAULT_SAMPLE_REPO)
@@ -124,6 +131,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not args.question or not args.question.strip():
                 raise ValueError("question is required in ask mode")
             result = run_agent(client, args.question, registry, max_steps=args.max_steps)
+            if args.trace_file:
+                write_trace_line(
+                    args.trace_file,
+                    build_trace_record(result, mode="ask", question=args.question),
+                )
         else:
             failure_log = (
                 _read_failure_log(args.failure_log) if args.failure_log is not None else None
@@ -140,6 +152,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 failure_log=failure_log,
                 max_steps=args.max_steps,
             )
+            if args.trace_file:
+                write_trace_line(
+                    args.trace_file,
+                    build_trace_record(
+                        investigation.agent_result,
+                        mode="investigate_failure",
+                        question=question,
+                        failure_log=failure_log,
+                        report=investigation.report,
+                        report_error=investigation.report_error,
+                    ),
+                )
     except (LLMClientError, ValueError) as exc:
         print(f"Agent failed: {exc}", file=sys.stderr)
         return 1

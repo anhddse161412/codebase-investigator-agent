@@ -627,6 +627,21 @@ def test_run_failure_investigation_rejects_blank_question_without_calling_llm(
     assert client.calls == []
 
 
+def test_run_failure_investigation_accepts_custom_system_prompt(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    report_json = json.dumps(valid_report())
+    client = ScriptedClient([make_response(content=report_json)])
+
+    run_failure_investigation(
+        client,
+        "Why does the test fail?",
+        build_registry(root),
+        system_prompt="CUSTOM PROMPT",
+    )
+
+    assert client.calls[0]["messages"][0]["content"] == "CUSTOM PROMPT"
+
+
 def test_default_failure_question_is_usable() -> None:
     assert DEFAULT_FAILURE_QUESTION
     assert build_investigation_prompt(DEFAULT_FAILURE_QUESTION) == DEFAULT_FAILURE_QUESTION

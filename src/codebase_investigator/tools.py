@@ -94,7 +94,7 @@ def _unexpected_arguments(arguments: Mapping[str, Any], allowed: set[str]) -> di
     return None
 
 
-def _make_read_file_handler(sandbox: PathSandbox) -> ToolHandler:
+def _make_read_file_handler(sandbox: PathSandbox, *, line_numbers: bool = False) -> ToolHandler:
     def read_file(arguments: Mapping[str, Any]) -> dict[str, Any]:
         invalid = _unexpected_arguments(arguments, {"path"})
         if invalid is not None:
@@ -122,12 +122,21 @@ def _make_read_file_handler(sandbox: PathSandbox) -> ToolHandler:
         truncated = len(content) > MAX_READ_CHARS
         if truncated:
             content = content[:MAX_READ_CHARS]
+        if line_numbers and content:
+            numbered = "".join(
+                f"{line_number:4d}: {line}"
+                for line_number, line in enumerate(content.splitlines(keepends=True), start=1)
+            )
+            truncated = truncated or len(numbered) > MAX_READ_CHARS
+            content = numbered[:MAX_READ_CHARS]
         result: dict[str, Any] = {
             "ok": True,
             "path": sandbox.relative_posix(target),
             "content": content,
             "truncated": truncated,
         }
+        if line_numbers:
+            result["line_numbers"] = True
         if truncated:
             result["note"] = f"content truncated to {MAX_READ_CHARS} characters"
         return result
@@ -353,18 +362,50 @@ def _make_run_pytest_handler(sandbox: PathSandbox) -> ToolHandler:
     return run_pytest
 
 
-def build_registry(root: str | Path) -> ToolRegistry:
+def build_registry(
+    root: str | Path,
+    *,
+    read_file_line_numbers: bool = False,
+    tool_description_style: str = "detailed",
+) -> ToolRegistry:
     """Build the default read-only tool registry rooted at one directory."""
+    if tool_description_style not in {"detailed", "short"}:
+        raise ValueError("tool_description_style must be 'detailed' or 'short'")
     sandbox = PathSandbox(root)
     registry = ToolRegistry()
+    if tool_description_style == "short":
+        read_description = f"Read a UTF-8 file in sample_repo, truncated to {MAX_READ_CHARS} chars."
+        search_description = (
+            "Case-insensitive text search in sample_repo; returns path, line, preview."
+        )
+        pytest_description = "Run tests in sample_repo/tests; optional target path or node id."
+    else:
+        read_description = (
+            "Read a UTF-8 text file inside sample_repo. Paths are relative to the repository root. "
+            f"Content is truncated to {MAX_READ_CHARS} characters"
+        )
+        if read_file_line_numbers:
+            read_description += " and prefixed with 1-based line numbers."
+        else:
+            read_description += "; it has no line numbers, use search_code to locate exact lines."
+        search_description = (
+            "Case-insensitive plain-text search inside sample_repo. Returns up to "
+            f"{MAX_SEARCH_RESULTS} matches with relative path, 1-based line number, and a "
+            "short line preview. Use this to locate functions, constants, or tests before "
+            "reading files."
+        )
+        pytest_description = (
+            "Run trusted pytest tests under sample_repo/tests with a timeout and no cache writes. "
+            "Pass 'target' explicitly when asked about a specific test file or test, e.g. "
+            "'tests/test_x.py' or 'tests/test_x.py::test_name'. Omit 'target' only to run the "
+            "whole tests/ suite. Returns exit code, pass/fail, and truncated output."
+        )
+    if read_file_line_numbers and tool_description_style == "short":
+        read_description += " Lines are 1-based numbered."
     registry.register(
         ToolSpec(
             name="read_file",
-            description=(
-                "Read a UTF-8 text file inside sample_repo. Paths are relative to the repository "
-                f"root. Content is truncated to {MAX_READ_CHARS} characters and has no line "
-                "numbers; use search_code to locate exact line numbers."
-            ),
+            description=read_description,
             parameters={
                 "type": "object",
                 "properties": {
@@ -375,18 +416,13 @@ def build_registry(root: str | Path) -> ToolRegistry:
                 },
                 "required": ["path"],
             },
-            handler=_make_read_file_handler(sandbox),
+            handler=_make_read_file_handler(sandbox, line_numbers=read_file_line_numbers),
         )
     )
     registry.register(
         ToolSpec(
             name="search_code",
-            description=(
-                "Case-insensitive plain-text search inside sample_repo. Returns up to "
-                f"{MAX_SEARCH_RESULTS} matches with relative path, 1-based line number, and a "
-                "short line preview. Use this to locate functions, constants, or tests before "
-                "reading files."
-            ),
+            description=search_description,
             parameters={
                 "type": "object",
                 "properties": {
@@ -405,12 +441,7 @@ def build_registry(root: str | Path) -> ToolRegistry:
     registry.register(
         ToolSpec(
             name="run_pytest",
-            description=(
-                "Run trusted pytest tests under sample_repo/tests with a timeout and no cache "
-                "writes. Pass 'target' explicitly when asked about a specific test file or test, "
-                "e.g. 'tests/test_x.py' or 'tests/test_x.py::test_name'. Omit 'target' only to "
-                "run the whole tests/ suite. Returns exit code, pass/fail, and truncated output."
-            ),
+            description=pytest_description,
             parameters={
                 "type": "object",
                 "properties": {

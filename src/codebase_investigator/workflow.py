@@ -459,6 +459,7 @@ def run_failure_investigation(
     failure_log: str | None = None,
     max_steps: int = DEFAULT_MAX_STEPS,
     options: Any = None,
+    system_prompt: str | None = None,
 ) -> FailureInvestigation:
     """Run the failure-investigation workflow and parse its structured report."""
     prompt = build_investigation_prompt(question, failure_log)
@@ -468,7 +469,7 @@ def run_failure_investigation(
         registry,
         max_steps=max_steps,
         options=options,
-        system_prompt=INVESTIGATION_SYSTEM_PROMPT,
+        system_prompt=INVESTIGATION_SYSTEM_PROMPT if system_prompt is None else system_prompt,
     )
     if result.status != "done":
         return FailureInvestigation(agent_result=result, report=None, report_error=None)
