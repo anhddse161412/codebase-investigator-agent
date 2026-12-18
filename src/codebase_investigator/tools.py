@@ -362,7 +362,8 @@ def build_registry(root: str | Path) -> ToolRegistry:
             name="read_file",
             description=(
                 "Read a UTF-8 text file inside sample_repo. Paths are relative to the repository "
-                f"root. Content is truncated to {MAX_READ_CHARS} characters."
+                f"root. Content is truncated to {MAX_READ_CHARS} characters and has no line "
+                "numbers; use search_code to locate exact line numbers."
             ),
             parameters={
                 "type": "object",

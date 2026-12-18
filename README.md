@@ -4,9 +4,11 @@ A safety-constrained, read-only codebase investigation agent: it uses LLM tool c
 search a repository, run targeted tests, explain failures with evidence, and propose fixes without
 modifying the repository.
 
-**Status:** Phase 3 complete — bounded, read-only agent loop with sandboxed `read_file`,
-`search_code`, and `run_pytest` tools, plus the Phase 1 stateless/tool-call experiments. Tracing,
-eval, and optional API/CI are built in later phases.
+**Status:** Phase 4 workflow implemented — bounded read-only agent loop with sandboxed `read_file`,
+`search_code`, and `run_pytest` tools plus a structured failure-investigation mode with evidence
+grounding and an insufficient-evidence guard. Offline tests are green; live diagnosis accuracy
+with `qwen2.5:3b` is still limited and unproven (see below). Tracing, eval, and optional API/CI
+are built in later phases.
 
 ## Quickstart
 
@@ -20,7 +22,7 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
-The root project suite runs offline (82 tests) and never calls an LLM.
+The root project suite runs offline (127 tests) and never calls an LLM.
 
 ## Phase 1 live experiments
 
@@ -75,6 +77,40 @@ one ran the whole suite (`run_pytest` without `target`) and misattributed unrela
 2633/205/2838, 22.9 s (2 steps, 3 tool calls). Even at `temperature=0` with a fixed seed the
 3B model was not deterministic, so this is not reliability evidence.
 
+## Failure investigation workflow (Phase 4)
+
+Run the same CLI in failure-investigation mode with a question, a failure log, or both:
+
+```powershell
+uv run python -m codebase_investigator --mode investigate_failure "Why does tests/test_pricing.py::test_total_taxes_discounted_merchandise fail? Inspect orders/pricing.py and orders/tax.py, find the root cause, and propose a fix." --max-steps 8
+uv run python -m codebase_investigator --mode investigate_failure --failure-log failure.log "Why does this test fail?"
+```
+
+The mode guides the agent through `run_pytest`/failure log -> `search_code` -> `read_file` of
+test and production code -> targeted rerun -> explanation, then asks for one JSON object. The
+runtime parses and normalizes it into:
+
+- `summary`, `insufficient_evidence` flag
+- `evidence`: observed sources and observations
+- `possible_causes`: cause, confidence (`low`/`medium`/`high`), and source
+- `fix_proposal`: text or unified diff only, **never applied**
+- `tests_to_rerun` and normalization warnings
+
+Structural errors in the JSON are reported as `Report error:` with the raw answer and exit code 1.
+Grounding is enforced in code: a cause must cite one of the report's evidence sources, evidence
+must be observed in tool results (read lines, search matches, pytest targets) or the failure log,
+and reports without observed evidence are marked `insufficient_evidence: yes` with causes and fix
+proposals cleared. `read_file` has no line numbers, so the prompt tells the model to cite only
+line numbers from `search_code` or the failure log.
+
+Live smoke attempts with `qwen2.5:3b` (`temperature=0`, `seed=42`, 14 attempts across seeded bugs
+BUG-01/BUG-02/BUG-04/BUG-05): 3 ended `api_error` (Ollama timeouts), 1 returned a malformed/incomplete report shown with a report error, and 10 produced parsed reports. The parser/grounding guard worked
+(caught hallucinated line numbers such as `orders/repository.py:41` and flagged unsupported
+causes), but **none of the 10 parsed reports gave a fully correct root cause with an observed
+production line and a valid fix**; several blamed the wrong function or proposed hardcoding
+expected values. Diagnostic accuracy is therefore not demonstrated yet; systematic eval and
+prompt/tool-description experiments are next.
+
 ## Sample repository
 
 `sample_repo/` is a small bookstore order-management app with **5 intentionally seeded bugs**.
@@ -92,11 +128,11 @@ seeded failure set still matches the catalog.
 ## Layout
 
 - `src/codebase_investigator/` — installable package: `config.py`, `llm_client.py`, `safety.py`,
-  `tools.py`, `agent.py`, `__main__.py`; later tracing, eval, optional API.
+  `tools.py`, `agent.py`, `workflow.py`, `__main__.py`; later tracing, eval, optional API.
 - `scripts/` — live learning experiments (`phase1_stateless.py`, `phase1_tool_probe.py`).
 - `sample_repo/` — investigation target: order-management modules and behavior tests.
 - `tests/` — offline project tests (config, HTTP client with a local stub server, experiment
-  protocol, sandbox/tools, agent loop, CLI, fixture integrity).
+  protocol, sandbox/tools, agent loop, failure workflow, CLI, fixture integrity).
 - `docs/bug_catalog.md` — ground truth for the seeded bugs (not reachable by agent tools).
 - `.env.example` — local Ollama configuration template; copy to `.env` (ignored by Git).
 - `traces/` — gitignored runtime experiment outputs.
