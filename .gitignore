@@ -20,5 +20,6 @@ htmlcov/
 traces/
 eval/results/
 
-# Private planning documents (kept local only)
+# Private learning notes and planning documents (kept local only)
 docs/planning/
+docs/notes/
