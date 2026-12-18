@@ -163,6 +163,69 @@ def test_agent_sends_tool_errors_back_and_recovers(tmp_path: Path) -> None:
     assert len(client.calls[2]["messages"]) == 6
 
 
+def test_agent_runs_search_read_and_pytest_in_one_investigation(tmp_path: Path) -> None:
+    root, _ = make_repo(tmp_path)
+    (root / "tests").mkdir()
+    (root / "tests" / "test_money.py").write_text(
+        "from orders.money import money\n\n\n"
+        "def test_money_exists():\n"
+        "    assert callable(money)\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    # Provide a tiny importable package for the temp sample repo.
+    (root / "orders" / "money.py").write_text(
+        "from decimal import Decimal\n\n\n"
+        "def money(value: Decimal) -> Decimal:\n"
+        "    return value\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (root / "pytest.ini").write_text("[pytest]\npythonpath = .\n", encoding="utf-8")
+    client = ScriptedClient(
+        [
+            make_response(
+                tool_calls=(ToolCall(name="search_code", arguments={"pattern": "def money"}),)
+            ),
+            make_response(
+                tool_calls=(ToolCall(name="read_file", arguments={"path": "orders/money.py"}),)
+            ),
+            make_response(
+                tool_calls=(
+                    ToolCall(
+                        name="run_pytest",
+                        arguments={"target": "tests/test_money.py::test_money_exists"},
+                    ),
+                )
+            ),
+            make_response(content="money() returns the provided Decimal; its test passes."),
+        ]
+    )
+
+    result = run_agent(client, "Check money.py and its test", build_registry(root), max_steps=5)
+
+    assert result.status == "done"
+    assert len(result.steps) == 4
+    assert [call.name for step in result.steps for call in step.tool_calls] == [
+        "search_code",
+        "read_file",
+        "run_pytest",
+    ]
+    assert all(item["ok"] for step in result.steps for item in step.tool_results)
+    search_result = result.steps[0].tool_results[0]
+    assert search_result["matches"][0]["path"] == "orders/money.py"
+    pytest_result = result.steps[2].tool_results[0]
+    assert pytest_result["passed"] is True
+    assert pytest_result["exit_code"] == 0
+    tool_messages = [message for message in result.messages if message["role"] == "tool"]
+    assert [message["tool_name"] for message in tool_messages] == [
+        "search_code",
+        "read_file",
+        "run_pytest",
+    ]
+    assert len(client.calls) == 4
+
+
 def test_agent_handles_multiple_tool_calls_in_one_response(tmp_path: Path) -> None:
     root, content = make_repo(tmp_path)
     client = ScriptedClient(
