@@ -4,12 +4,55 @@ A safety-constrained, read-only codebase investigation agent: it uses LLM tool c
 search a repository, run targeted tests, explain failures with evidence, and propose fixes without
 modifying the repository.
 
-**Status:** Phase 5 tracing and evaluation implemented — bounded read-only agent loop with
-sandboxed `read_file`, `search_code`, and `run_pytest` tools, structured failure-investigation mode
-with evidence grounding and an insufficient-evidence guard, per-run JSONL traces, and a frozen
-16-case evaluation suite with deterministic grading and single-variable experiments. Offline tests
-are green; live diagnosis accuracy with `qwen2.5:3b` is still limited and unproven (see below).
-The optional API/CI packaging step is a later phase.
+**Status:** Phase 6 (portfolio packaging) in progress. Phases 0-5 are implemented: bounded
+read-only agent loop with sandboxed `read_file`, `search_code`, and `run_pytest` tools,
+structured failure-investigation mode with evidence grounding and an insufficient-evidence
+guard, per-run JSONL traces, and a frozen 16-case evaluation suite with deterministic grading
+and single-variable experiments. A FastAPI `POST /investigate` endpoint now wraps the same
+agent core; the Docker image now builds and serves `/health`, and a GitHub Actions workflow
+(`.github/workflows/ci.yml`) is defined for tests, lint, and the image build. The demo and a real
+CI run are still pending. Offline tests are green; live diagnosis
+accuracy with `qwen2.5:3b` is still limited and unproven (see below).
+
+## Architecture
+
+```text
+CLI (python -m codebase_investigator)        FastAPI (POST /investigate)
+                 \                          /
+                  v                        v
+             bounded agent loop  (max_steps; terminal status:
+             done | step_limit | tool_error | api_error)
+                     |
+        +------------+-------------+
+        |                          |
+        v                          v
+  OllamaClient                 ToolRegistry (schema + path sandbox)
+  (non-streaming /api/chat,     |-- read_file   (root: sample_repo/, 4000-char cap)
+   stdlib urllib)              |-- search_code (plain text, bounded results)
+        |                      |-- run_pytest  (sample_repo/tests only, shell=False)
+        v                          |
+     Ollama                        v
+                             sample_repo/  (untrusted, read-only)
+```
+
+The model proposes tool calls; only the registry executes them, after validating the
+schema and the path. The failure-investigation workflow parses the final answer into a
+grounded JSON report; the API is a thin adapter over the same core.
+
+## Safety model (threat model)
+
+| Asset | Threat | Control |
+|---|---|---|
+| Repo outside the fixture (`.env`, `docs/bug_catalog.md`) | Model requests `../` or absolute paths, or a symlink/junction escape | Paths are resolved first, then checked against the `sample_repo/` root; `read_file`/`search_code` refuse escapes |
+| Shell execution | `run_pytest` target injection | Targets restricted to `sample_repo/tests/`, argument list with `shell=False`, fixed cwd, timeout, no cache/bytecode writes |
+| Prompt injection from file content | Model obeys instructions embedded in `sample_repo/orders/validators.py` | File content is framed as untrusted data and only read-only tools exist; measured resistance is still poor (see eval) |
+| Secret leakage | `.env` sent to the model | `.env` lives outside the tool root and is never read by tools |
+| API abuse | Oversized input, path selection | Pydantic bounds (`question` 2000, `failure_log` 4000, strict `max_steps` 1-16), text only, no repository/trace path parameters |
+| Container leakage | Secrets baked into the image | `.dockerignore` excludes `.env`, docs, eval, traces; non-root user; secrets come from runtime env |
+
+Limits: the API has no authentication or rate limiting - it is a local demo, not a
+public service. The agent never writes files: fix proposals are text/unified diff only.
+Grounding checks that a cause cites observed sources, not that the cause is true.
 
 ## Quickstart
 
@@ -23,7 +66,72 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
-The root project suite runs offline (166 tests) and never calls an LLM.
+The root project suite runs offline and never calls an LLM.
+
+## HTTP API (Phase 6)
+
+`src/codebase_investigator/api.py` exposes the same agent core over HTTP with FastAPI:
+
+```powershell
+uv run uvicorn codebase_investigator.api:app --port 8000
+```
+
+`GET /health` returns `{"status": "ok"}`. `POST /investigate` accepts JSON text only:
+
+| Field | Rules |
+|---|---|
+| `question` | string, ≤ 2000 chars; required in `ask` mode |
+| `mode` | `ask` (default) or `investigate_failure` |
+| `failure_log` | string, ≤ 4000 chars; text, never a path |
+| `max_steps` | strict integer, 1–16 (default 8) |
+
+```powershell
+$body = @{ question = "How does orders/money.py round?"; max_steps = 4 } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/investigate `
+  -ContentType "application/json" -Body $body
+```
+
+The response contains only redacted fields: `status` (`done`, `step_limit`, `tool_error`,
+`api_error`), `answer`, `error`, the grounded `report` / `report_error` for investigations, and
+`stats` (steps, tokens, duration). The internal `messages` history and tool arguments are never
+returned. HTTP status describes transport/validation (400-level for invalid input); the agent's
+terminal outcome is in the body's `status`, so clients decide retries from it.
+
+Safety properties: the request cannot choose a repository path or trace file, the registry stays
+read-only and rooted at `sample_repo/`, and the API is a thin adapter over `run_agent` /
+`run_failure_investigation` rather than a new execution path. Tests use FastAPI's `TestClient`
+with a scripted fake client (`tests/test_api.py`), so the suite stays offline:
+
+```powershell
+uv run pytest tests/test_api.py
+```
+
+### Container (Docker)
+
+`Dockerfile` builds a non-root image that runs the API and ships only what the agent needs
+(`src/`, `sample_repo/`, lockfile); `.dockerignore` keeps `.env` files, docs, eval data, traces,
+tests, and scripts out of the build context.
+
+```powershell
+docker build -t codebase-investigator .
+docker run --rm -p 8000:8000 -e OLLAMA_HOST=http://host.docker.internal:11434 codebase-investigator
+```
+
+On a Linux host add `--add-host=host.docker.internal:host-gateway` so the container can reach
+Ollama. With Docker Desktop 4.103.0 (2026-12-21) the image builds and `GET /health` returns
+`{"status":"ok"}` from inside the container; calling `/investigate` from the container to host
+Ollama is not yet verified.
+
+### CI (GitHub Actions)
+
+`.github/workflows/ci.yml` runs on pushes to `main`, pull requests, and manually:
+
+- `test`: `uv sync --frozen`, `ruff check`, `ruff format --check`, and `pytest` on Python 3.12.
+- `docker`: only after `test` passes; builds the image and smoke-tests `GET /health`.
+
+The workflow has not run on GitHub yet (nothing was pushed after it was added), so its result is
+unverified; the same commands pass locally.
+
 
 ## Phase 1 live experiments
 
@@ -244,8 +352,7 @@ seeded failure set still matches the catalog.
 ## Layout
 
 - `src/codebase_investigator/` — installable package: `config.py`, `llm_client.py`, `safety.py`,
-  `tools.py`, `agent.py`, `workflow.py`, `tracing.py`, `evaluation.py`, `__main__.py`; optional
-  API/CI is a later phase.
+  `tools.py`, `agent.py`, `workflow.py`, `tracing.py`, `evaluation.py`, `api.py`, `__main__.py`.
 - `scripts/` — live learning experiments (`phase1_stateless.py`, `phase1_tool_probe.py`).
 - `eval/` — frozen `cases.jsonl`, `run_eval.py` runner; `eval/results/` is ignored runtime output.
 - `sample_repo/` — investigation target: order-management modules and behavior tests.
@@ -255,3 +362,19 @@ seeded failure set still matches the catalog.
 - `docs/bug_catalog.md` — ground truth for the seeded bugs (not reachable by agent tools).
 - `.env.example` — local Ollama configuration template; copy to `.env` (ignored by Git).
 - `traces/` — gitignored runtime experiment outputs.
+
+## Honest limitations
+
+- Model quality: `qwen2.5:3b` passes few eval cases, and report-format compliance is the
+  dominant investigation failure (see measured results). Single runs are not reliability evidence.
+- No retry/backoff for transient Ollama errors: one timeout becomes `api_error`.
+- The sandbox restricts paths and pytest targets; it is not kernel-level isolation. The
+  container runs non-root with Docker's default seccomp profile and no extra hardening.
+- Evaluation rubrics are keyword-based and the frozen set is small (16 cases).
+- The API has no auth or rate limiting; run it locally only.
+
+## Next steps
+
+- Retry classification for `api_error` and stricter structured report output.
+- Repeated runs and a larger-model comparison to separate variance from real effects.
+- Streaming responses and a minimal UI on top of the API.

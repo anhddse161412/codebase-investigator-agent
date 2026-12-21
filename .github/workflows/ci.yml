@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A new push supersedes the previous run for the same ref.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test and lint (Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          # 3.12 is the minimum supported version and matches the Dockerfile base.
+          python-version: "3.12"
+          enable-cache: true
+      - name: Sync dependencies (locked)
+        run: uv sync --frozen
+      - name: Lint
+        run: uv run ruff check .
+      - name: Format check
+        run: uv run ruff format --check .
+      - name: Tests (offline, no Ollama)
+        run: uv run pytest -q -p no:cacheprovider
+
+  docker:
+    name: Build and smoke-test image
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t codebase-investigator .
+      - name: Run container
+        run: docker run --rm -d --name investigator -p 8000:8000 codebase-investigator
+      - name: Health check
+        run: |
+          for _ in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8000/health; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "health check failed" >&2
+          exit 1
+      - name: Container logs
+        if: always()
+        run: docker logs investigator

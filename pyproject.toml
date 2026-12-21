@@ -6,12 +6,15 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "python-dotenv>=1.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8.3",
     "ruff>=0.11",
+    "httpx>=0.27",
 ]
 
 [build-system]
@@ -34,3 +37,7 @@ extend-exclude = ["sample_repo", "docs/planning"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# FastAPI dependency injection uses Depends() in parameter defaults by design.
+"src/codebase_investigator/api.py" = ["B008"]

@@ -1,10 +1,11 @@
 # Codebase Investigator Agent — Agent Instructions
 
-> Status: Phase 5 complete. The offline test suite, Ollama client, sandboxed `read_file`,
-> `search_code`, and `run_pytest` tools, bounded agent loop, CLI, structured
+> Status: Phase 6 in progress. Phases 0-5 are complete: offline test suite, Ollama client,
+> sandboxed `read_file`, `search_code`, and `run_pytest` tools, bounded agent loop, CLI, structured
 > failure-investigation workflow, JSONL tracing, and frozen evaluation harness with
-> single-variable experiments exist. Optional API/CI packaging is a later phase; commands marked
-> "planned" are not runnable yet.
+> single-variable experiments. Lesson 6.1 adds a FastAPI `POST /investigate` boundary over the
+> same agent core. The Docker image now builds and serves `/health`, and a GitHub Actions workflow
+> is defined; the demo and a real CI run are still pending.
 
 ## Commands
 
@@ -16,12 +17,14 @@
 - Live native tool-call probe (needs Ollama, executes nothing): `uv run python scripts/phase1_tool_probe.py`
 - Dev run (needs Ollama): `uv run python -m codebase_investigator "<question>"` (optional `--max-steps N`, default 8; optional `--trace-file PATH` for JSONL trace)
 - Failure investigation (needs Ollama): `uv run python -m codebase_investigator --mode investigate_failure "<question>"` (or `--failure-log PATH` with optional question; log truncated to 4000 chars; optional `--trace-file PATH`)
+- API server (needs Ollama for real calls): `uv run uvicorn codebase_investigator.api:app --port 8000`; offline API tests: `uv run pytest tests/test_api.py`
+- Container (Docker Desktop 4.103.0 installed; image built and `/health` verified): `docker build -t codebase-investigator .` then `docker run --rm -p 8000:8000 -e OLLAMA_HOST=http://host.docker.internal:11434 codebase-investigator`
 - Live eval (needs Ollama): `uv run python eval/run_eval.py --experiment baseline` (also `line_numbers`, `short_tools`; writes ignored `eval/results/` and `traces/`)
 - Local model check: `ollama list` (baseline `qwen2.5:3b`; `OLLAMA_HOST` / `OLLAMA_MODEL` / `OLLAMA_TIMEOUT_SECONDS` configure it)
 
 ## Architecture & conventions
 
-- Layout: `src/codebase_investigator/` (installed package: `config.py`, `llm_client.py`, `safety.py`, `tools.py`, `agent.py`, `workflow.py`, `tracing.py`, `evaluation.py`, `__main__.py`; optional API later), `scripts/` (live learning experiments, not runtime package), `sample_repo/` (buggy investigation target), `tests/` (offline project tests), `eval/` (`cases.jsonl` frozen plus `run_eval.py`; `eval/results/` is ignored runtime output), `docs/bug_catalog.md` (ground truth), `docs/notes/` (local-only, gitignored learning notes).
+- Layout: `src/codebase_investigator/` (installed package: `config.py`, `llm_client.py`, `safety.py`, `tools.py`, `agent.py`, `workflow.py`, `tracing.py`, `evaluation.py`, `api.py`, `__main__.py`), `scripts/` (live learning experiments, not runtime package), `sample_repo/` (buggy investigation target), `tests/` (offline project tests), `eval/` (`cases.jsonl` frozen plus `run_eval.py`; `eval/results/` is ignored runtime output), `docs/bug_catalog.md` (ground truth), `docs/notes/` (local-only, gitignored learning notes).
 - `sample_repo/` is an intentionally buggy fixture: never fix its bugs, refactor it, or weaken its tests unless deliberately updating the fixture, `docs/bug_catalog.md`, and `tests/test_project_contract.py` together.
 - Ground truth (`docs/bug_catalog.md`, `eval/cases.jsonl`) must stay outside `sample_repo/` and outside the product's tool root; never expose answers to the agent under test.
 - Root `tests/` must stay offline and green without Ollama: use the local stub HTTP server in `tests/test_llm_client.py` or a fake/scripted client. Only `scripts/phase1_*.py`, the dev CLI (`python -m codebase_investigator`), and later live eval commands may contact Ollama.

@@ -1,0 +1,20 @@
+# Never send secrets or local configuration into the build context.
+.env
+.env.*
+
+# Local tooling and caches
+.git
+.gitignore
+.venv
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Not needed at runtime; ground truth and runtime outputs must stay out of the image.
+docs/
+eval/
+traces/
+tests/
+scripts/
