@@ -1,5 +1,7 @@
 # Codebase Investigator Agent
 
+[![CI](https://github.com/anhddse161412/codebase-investigator-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/anhddse161412/codebase-investigator-agent/actions/workflows/ci.yml)
+
 A safety-constrained, read-only codebase investigation agent: it uses LLM tool calling to read code,
 search a repository, run targeted tests, explain failures with evidence, and propose fixes without
 modifying the repository.
